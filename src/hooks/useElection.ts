@@ -22,6 +22,7 @@ export interface ElectionState {
 
 const EMPTY_MODEL: ElectionModel = {
   mode: "unavailable",
+  fullyVerified: false,
   fetchedAtMs: 0,
   latestBlock: 0,
   voteToken: null,

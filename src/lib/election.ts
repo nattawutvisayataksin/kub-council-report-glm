@@ -111,6 +111,8 @@ export type ModelMode = "live" | "unavailable";
 
 export interface ElectionModel {
   mode: ModelMode;
+  /** true = logs ครบ + view calls ทุกตัวตรงกับ logs (ถ้า false ยังแสดงผลได้ แต่มีแถบเตือน) */
+  fullyVerified: boolean;
   fetchedAtMs: number;
   latestBlock: number;
   voteToken: string | null;
@@ -349,20 +351,21 @@ export async function fetchElectionModel(p: FetchParams): Promise<FetchResult> {
   const createdMeta = new Map<number, Record<string, unknown>>();
   const closedSet = new Set<number>();
   const completedSet = new Set<number>();
+  let logsOk = false;
 
   if (onchainOk) {
     let rawLogs: RawLog[] = [];
-    let logsOk = true;
     try {
       rawLogs = await fetchLogsChunked(client, p.fromBlock, latestBlock);
+      logsOk = true;
     } catch (e) {
       warnings.push(`RPC getLogs fail: ${errText(e)}`);
       // RPC นี้จำกัด request ต่อช่วงเวลา — KUBScan API อ่าน log ชุดเดียวกันได้ในไม่กี่ request
       try {
         rawLogs = await fetchLogsFromExplorer(p.fromBlock, latestBlock);
+        logsOk = true;
         warnings.push(`ใช้ log จาก KUBScan API แทน RPC (${rawLogs.length} events)`);
       } catch (e2) {
-        logsOk = false;
         onchainOk = false;
         warnings.push(`KUBScan API fail: ${errText(e2)}`);
       }
@@ -674,14 +677,19 @@ export async function fetchElectionModel(p: FetchParams): Promise<FetchResult> {
   if (onchainOk && !allProposalStatesVerified) {
     warnings.push("Proposal state is incomplete or does not match vote logs");
   }
-  const mode: ModelMode =
-    onchainOk && voteTokenVerified && allProposalStatesVerified ? "live" : "unavailable";
+
+  // คะแนนทุกตัวมาจาก vote logs ที่สแกนครบแล้ว → แสดงผลได้ทันที
+  // view calls (voteToken / getProposalInfoById) ใช้เป็น "การตรวจซ้ำ" เท่านั้น
+  // ถ้าตรวจไม่ครบเพราะ RPC throttle จะขึ้นแถบเหลืองเตือน ไม่บล็อกทั้งหน้า
+  const fullyVerified = onchainOk && logsOk && voteTokenVerified && allProposalStatesVerified;
+  const mode: ModelMode = onchainOk && logsOk ? "live" : "unavailable";
 
   const totalVoteCount = [...perIdVoteRows.values()].reduce((s, v) => s + v, 0);
 
   return {
     model: {
       mode,
+      fullyVerified,
       fetchedAtMs: Date.now(),
       latestBlock,
       voteToken: voteTokenLive,

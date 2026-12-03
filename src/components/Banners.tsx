@@ -12,3 +12,16 @@ export function UnavailableBanner({ onRetry }: { onRetry: () => void }) {
     </div>
   );
 }
+
+/** แถบเหลือง: คะแนนจาก logs ครบและแสดงได้ แต่การตรวจซ้ำกับ state บนเชนไม่ครบ */
+export function PartialBanner({ onRetry }: { onRetry: () => void }) {
+  useLang();
+  return (
+    <div className="banner warn">
+      <b>{t("bn.partialTitle")}</b> {t("bn.partialBody")}
+      <button className="btn" style={{ marginLeft: 8 }} onClick={onRetry}>
+        {t("bn.retry")}
+      </button>
+    </div>
+  );
+}

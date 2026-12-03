@@ -6,7 +6,7 @@ import { StatsPanel } from "./components/StatsPanel";
 import { ProposalCard } from "./components/ProposalCard";
 import { TxFeed } from "./components/TxFeed";
 import { WalletTable } from "./components/WalletTable";
-import { UnavailableBanner } from "./components/Banners";
+import { PartialBanner, UnavailableBanner } from "./components/Banners";
 import { Footer } from "./components/Footer";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { PixelBanner } from "./components/PixelBanner";
@@ -67,6 +67,7 @@ export default function App() {
       <ThemeToggle theme={theme} onToggle={toggle} />
       {isPixel && <PixelBanner />}
       <Header model={model} refreshing={refreshing} refreshNow={refreshNow} />
+      {!model.fullyVerified && <PartialBanner onRetry={refreshNow} />}
 
       <main>
         <CountdownCard />

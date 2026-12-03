@@ -159,6 +159,9 @@ const th: Dict = {
   "bn.unavailTitle": "⛔ ข้อมูลไม่พร้อมแสดง:",
   "bn.unavailBody":
     " อ่านข้อมูลจาก KUB Chain ได้ไม่ครบ หรือผลรวม vote logs ไม่ตรงกับ state บนเชน จึงยังแสดงผลจริงไม่ได้ — ไม่มี mock หรือผลเก่าจาก cache ระบบลองใหม่เองทุก 45 วินาที หรือกดปุ่ม",
+  "bn.partialTitle": "⚠ ตรวจสอบบางส่วนไม่สำเร็จ:",
+  "bn.partialBody":
+    " อ่าน state บางตัวจาก KUB Chain ไม่ครบ (RPC ตอบไม่ครบ/rate limit) แต่คะแนนทุกตัวมาจาก vote logs บนเชนที่สแกนครบแล้ว — ตัวเลขยังเป็นยอดจริง ไม่มี mock กดปุ่มเพื่อตรวจซ้ำ",
   "bn.retry": "ลองอีกครั้ง",
 
   // ---- Theme / Lang toggles ----
@@ -314,6 +317,9 @@ const en: Dict = {
   "bn.unavailTitle": "⛔ Data unavailable:",
   "bn.unavailBody":
     " Chain data is incomplete or vote logs do not match on-chain state, so reliable results cannot be shown — no mock data or stale cached results. It retries every 45 seconds, or press",
+  "bn.partialTitle": "⚠ Partial verification:",
+  "bn.partialBody":
+    " Some on-chain state reads did not complete (RPC rate limit), but every vote total comes from the fully scanned on-chain vote logs — the numbers are real, no mock data. Press the button to re-verify",
   "bn.retry": "Try again",
 
   // ---- Theme / Lang toggles ----

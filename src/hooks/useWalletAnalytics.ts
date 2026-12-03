@@ -4,7 +4,7 @@
  *   (ทดสอบจริง: sequential = 22/22 ครบ, burst 6 ชุด = เหลือ 6/22)
  * -ปรับ progress ระหว่างอ่าน — ตารางเติมยอดเรียงไปทีละแถว
  * - ปุ่ม manual `refreshBalances()` รีอ่านทุกกระเป๋าสดจากเชน (ไม่มี auto refresh)
- * - อ่านอัตโนมัติเฉพาะ "กระเป๋าที่ยังไม่รู้ยอด" ครั้งแรกตอนมีข้อมูลโหวตเข้ามา
+ * - ไม่ยิง balanceOf อัตโนมัติตอนเปิดหน้า (ลด RPC load ~40 request) — ผู้ใช้กดเอง
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -58,7 +58,7 @@ export function useWalletAnalytics(model: ElectionModel | null): WalletAnalytics
   }, [model]);
 
   const run = useCallback(
-    async (mode: "unknown" | "all") => {
+    async () => {
       if (inflightRef.current) return;
       const m = modelRef.current;
       if (!m) return;
@@ -83,8 +83,7 @@ export function useWalletAnalytics(model: ElectionModel | null): WalletAnalytics
           }
         }
 
-        const wanted =
-          mode === "all" ? wallets : wallets.filter((w) => !balRef.current.has(w));
+        const wanted = wallets;
         setProgressTotal(wanted.length);
         setProgressDone(0);
 
@@ -112,14 +111,16 @@ export function useWalletAnalytics(model: ElectionModel | null): WalletAnalytics
     [rpcUrl],
   );
 
-  // ครั้งแรก + ตอนมีกระเป๋าใหม่เข้ามา (อ่านเฉพาะใบที่ยังไม่รู้ยอด — โหมด "unknown")
-  // ไม่มี auto refresh — ผู้ใช้กดปุ่ม "ยอด gKUB ทุกกระเป๋า" เองเมื่อต้องการอ่านซ้ำ
+  // แสดงรายชื่อกระเป๋าที่ยังไม่มียอดทันที (ไม่ยิง RPC)
+  // ผู้ใช้กดปุ่ม "อ่านยอด gKUB ทุกกระเป๋า" เองเมื่อต้องการอ่านจากเชน
   useEffect(() => {
-    if (!votersKey) return;
-    void run("unknown");
-  }, [votersKey, run]);
+    const m = modelRef.current;
+    if (!m) return;
+    const wallets = [...new Set(m.votes.map((v) => v.voter.toLowerCase()))].sort();
+    setMissing(wallets.filter((w) => !balRef.current.has(w)));
+  }, [votersKey]);
 
-  const refreshBalances = useCallback(() => void run("all"), [run]);
+  const refreshBalances = useCallback(() => void run(), [run]);
 
   return {
     balances,
