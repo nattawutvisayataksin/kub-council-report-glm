@@ -49,7 +49,12 @@ export const CATEGORY_BY_ID: Record<ProposalId, string> = {
 export const DISPLAY_ORDER: ProposalId[] = [19, 18, 17, 16, 15];
 
 export const APP_CONFIG = {
-  VOTE_CHUNK_BLOCKS: 4000, // ขนาด chunk ที่ปลอดภัยกับ rpc.kubchain.io (ทดสอบแล้ว)
+  // 4000 บล็อก/ครั้ง ทำให้ช่วงเลือกตั้ง (1.3M บล็อก) ต้องยิง ~324 request
+  // → ชน rate limit "Request exceeds defined limit" แล้วขึ้น unavailable
+  // 300k บล็อก/ครั้ง ทดสอบกับ rpc.kubchain.io แล้วผ่าน (เหลือ ~5 request)
+  VOTE_CHUNK_BLOCKS: 300_000,
+  /** ช่วงบล็อกต่อ request สำหรับ KUBScan API (ใช้เป็น fallback เมื่อ RPC ชน rate limit) */
+  EXPLORER_CHUNK_BLOCKS: 400_000,
   API_TIMEOUT_MS: 8000,
   TX_FEED_LIMIT: 25,
 } as const;

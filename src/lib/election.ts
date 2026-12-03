@@ -197,10 +197,44 @@ async function getLogsRaw(client: KubClient, filter: TopicFilter): Promise<RawLo
   return res;
 }
 
+/** KUBScan API (Etherscan-compatible, keyless, CORS เปิด) — fallback แหล่ง log เดียวกับเชน */
+const KUBSCAN_API = "https://kubscan.com/api";
+
+async function getLogsFromExplorer(from: number, to: number): Promise<RawLog[]> {
+  const url =
+    `${KUBSCAN_API}?module=logs&action=getLogs` +
+    `&fromBlock=${from}&toBlock=${to}&address=${PROPOSAL_CONTRACT}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(45_000) });
+  if (!res.ok) throw new Error(`KUBScan API HTTP ${res.status}`);
+  const json = (await res.json()) as { message?: string; result?: RawLog[] | string };
+  if (typeof json.result === "string") {
+    throw new Error(`KUBScan API: ${json.result}`);
+  }
+  if (!Array.isArray(json.result)) {
+    throw new Error(`KUBScan API: ${json.message ?? "invalid response"}`);
+  }
+  // API คืน blockNumber/logIndex เป็น hex เหมือน JSON-RPC อยู่แล้ว
+  return json.result;
+}
+
+/** สแกน log ผ่าน KUBScan API แบบแบ่งช่วงขนานกัน (fallback เมื่อ RPC ชน rate limit) */
+async function fetchLogsFromExplorer(from: number, to: number): Promise<RawLog[]> {
+  if (from > to) return [];
+  const bounds: Array<[number, number]> = [];
+  for (let b = from; b <= to; b += APP_CONFIG.EXPLORER_CHUNK_BLOCKS) {
+    bounds.push([b, Math.min(b + APP_CONFIG.EXPLORER_CHUNK_BLOCKS - 1, to)]);
+  }
+  const results = await Promise.all(
+    bounds.map(([b, end]) => getLogsFromExplorer(b, end)),
+  );
+  return results.flat();
+}
+
 /** สแกน log ตามช่วงบล็อก แบ่ง chunk ตามขนาดที่ทดสอบผ่านจริงกับ RPC นี้
  *  ⚠ กัน rate limit: จำกัด 2 chunks ขนาน + เว้นจังหวะ + retry ต่อ chunk
- *  (ทดสอบจริง: ขนาน 6 พร้อมกันโดน throttle, 2 ทำงานได้เสถียร + เร็วกว่า sequential เดียว) */
-const LOG_PACE_MS = 140; // เว้นจังหวะหลังแต่ละ chunk
+ *  (ทดสอบจริง: ขนาน 6 พร้อมกันโดน throttle, 2 ทำงานได้เสถียร + เร็วกว่า sequential เดียว)
+ *  ถ้า chunk ใดยังล้มหลัง retry → throw เพื่อให้ caller สลับไปใช้ KUBScan API */
+const LOG_PACE_MS = 200; // เว้นจังหวะหลังแต่ละ chunk
 const LOG_CONCURRENCY = 2;
 async function fetchLogsChunked(
   client: KubClient,
@@ -214,26 +248,38 @@ async function fetchLogsChunked(
   }
   const results: Array<RawLog[] | undefined> = new Array(bounds.length);
   let next = 0;
+  let aborted = false;
   const worker = async (): Promise<void> => {
-    while (next < bounds.length) {
+    while (!aborted && next < bounds.length) {
       const i = next++;
       const [b, end] = bounds[i]!;
-      results[i] = await withRetry(
-        () =>
-          getLogsRaw(client, {
-            address: PROPOSAL_CONTRACT,
-            fromBlock: `0x${b.toString(16)}`,
-            toBlock: `0x${end.toString(16)}`,
-          }),
-        { retries: 2, baseMs: 900 },
-      );
+      try {
+        results[i] = await withRetry(
+          () =>
+            getLogsRaw(client, {
+              address: PROPOSAL_CONTRACT,
+              fromBlock: `0x${b.toString(16)}`,
+              toBlock: `0x${end.toString(16)}`,
+            }),
+          { retries: 1, baseMs: 900 },
+        );
+      } catch (e) {
+        aborted = true;
+        throw e;
+      }
       await sleep(LOG_PACE_MS);
     }
   };
   const workers: Promise<void>[] = [];
   const workerCount = Math.min(LOG_CONCURRENCY, bounds.length);
   for (let k = 0; k < workerCount; k++) workers.push(worker());
-  await Promise.all(workers);
+  try {
+    await Promise.all(workers);
+  } catch (e) {
+    // รอ worker ที่ยังค้างให้จบก่อน กันยิง request ซ้ำหลังสลับไป fallback
+    await Promise.allSettled(workers);
+    throw e;
+  }
   return results.flat() as Array<RawLog>;
 }
 
@@ -305,69 +351,86 @@ export async function fetchElectionModel(p: FetchParams): Promise<FetchResult> {
   const completedSet = new Set<number>();
 
   if (onchainOk) {
+    let rawLogs: RawLog[] = [];
+    let logsOk = true;
     try {
-      const rawLogs = await fetchLogsChunked(client, p.fromBlock, latestBlock);
-      const seen = new Set(votes.map((r) => r.key));
-      const seenR = new Set(refunds.map((r) => r.key));
-      for (const log of rawLogs) {
-        const name = topics0.get((log.topics[0] ?? "").toLowerCase());
-        if (!name) continue;
-        let dec: { eventName: string; args: Record<string, unknown> };
-        try {
-          dec = decodeEventLog({
-            abi: proposalAbi,
-            data: log.data as `0x${string}`,
-            topics: log.topics as unknown as [`0x${string}`, ...`0x${string}`[]],
-          }) as unknown as { eventName: string; args: Record<string, unknown> };
-        } catch {
-          continue;
-        }
-        const a = dec.args ?? {};
-        if (name === "ProposalVoted") {
-          const pid = nxo(a.proposalId);
-          if (!idSet.has(pid)) continue; // เฉพาะเลือกตั้งรอบนี้ (id 15–19)
-          const key = `${String(log.transactionHash).toLowerCase()}:${nxo(log.logIndex)}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            votes.push({
-              key,
-              txHash: String(log.transactionHash),
-              block: nxo(log.blockNumber),
-              blockTs: null,
-              logIndex: nxo(log.logIndex),
-              proposalId: pid,
-              choice: nxo(a.choice),
-              voter: sx(a.user).toLowerCase(),
-              amountWei: bx(a.gKubAmount),
-            });
-          }
-        } else if (name === "ProposalCreated") {
-          createdMeta.set(nxo(a.proposalId), a);
-        } else if (name === "ProposalClosed") {
-          closedSet.add(nxo(a.proposalId));
-        } else if (name === "ProposalCompleted") {
-          completedSet.add(nxo(a.proposalId));
-        } else if (name === "VoteTokenWithdrawn") {
-          const pid = nxo(a.proposalId);
-          if (!idSet.has(pid)) continue;
-          const key = `${String(log.transactionHash).toLowerCase()}:${nxo(log.logIndex)}`;
-          if (!seenR.has(key)) {
-            seenR.add(key);
-            refunds.push({
-              key,
-              txHash: String(log.transactionHash),
-              block: nxo(log.blockNumber),
-              blockTs: null,
-              proposalId: pid,
-              voter: sx(a.user).toLowerCase(),
-              amountWei: bx(a.gKubAmount),
-            });
-          }
-        }
-      }
+      rawLogs = await fetchLogsChunked(client, p.fromBlock, latestBlock);
     } catch (e) {
-      onchainOk = false;
-      warnings.push(`getLogs fail: ${errText(e)}`);
+      warnings.push(`RPC getLogs fail: ${errText(e)}`);
+      // RPC นี้จำกัด request ต่อช่วงเวลา — KUBScan API อ่าน log ชุดเดียวกันได้ในไม่กี่ request
+      try {
+        rawLogs = await fetchLogsFromExplorer(p.fromBlock, latestBlock);
+        warnings.push(`ใช้ log จาก KUBScan API แทน RPC (${rawLogs.length} events)`);
+      } catch (e2) {
+        logsOk = false;
+        onchainOk = false;
+        warnings.push(`KUBScan API fail: ${errText(e2)}`);
+      }
+    }
+    if (logsOk) {
+      try {
+        const seen = new Set(votes.map((r) => r.key));
+        const seenR = new Set(refunds.map((r) => r.key));
+        for (const log of rawLogs) {
+          const name = topics0.get((log.topics[0] ?? "").toLowerCase());
+          if (!name) continue;
+          let dec: { eventName: string; args: Record<string, unknown> };
+          try {
+            dec = decodeEventLog({
+              abi: proposalAbi,
+              data: log.data as `0x${string}`,
+              topics: log.topics as unknown as [`0x${string}`, ...`0x${string}`[]],
+            }) as unknown as { eventName: string; args: Record<string, unknown> };
+          } catch {
+            continue;
+          }
+          const a = dec.args ?? {};
+          if (name === "ProposalVoted") {
+            const pid = nxo(a.proposalId);
+            if (!idSet.has(pid)) continue; // เฉพาะเลือกตั้งรอบนี้ (id 15–19)
+            const key = `${String(log.transactionHash).toLowerCase()}:${nxo(log.logIndex)}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              votes.push({
+                key,
+                txHash: String(log.transactionHash),
+                block: nxo(log.blockNumber),
+                blockTs: null,
+                logIndex: nxo(log.logIndex),
+                proposalId: pid,
+                choice: nxo(a.choice),
+                voter: sx(a.user).toLowerCase(),
+                amountWei: bx(a.gKubAmount),
+              });
+            }
+          } else if (name === "ProposalCreated") {
+            createdMeta.set(nxo(a.proposalId), a);
+          } else if (name === "ProposalClosed") {
+            closedSet.add(nxo(a.proposalId));
+          } else if (name === "ProposalCompleted") {
+            completedSet.add(nxo(a.proposalId));
+          } else if (name === "VoteTokenWithdrawn") {
+            const pid = nxo(a.proposalId);
+            if (!idSet.has(pid)) continue;
+            const key = `${String(log.transactionHash).toLowerCase()}:${nxo(log.logIndex)}`;
+            if (!seenR.has(key)) {
+              seenR.add(key);
+              refunds.push({
+                key,
+                txHash: String(log.transactionHash),
+                block: nxo(log.blockNumber),
+                blockTs: null,
+                proposalId: pid,
+                voter: sx(a.user).toLowerCase(),
+                amountWei: bx(a.gKubAmount),
+              });
+            }
+          }
+        }
+      } catch (e) {
+        onchainOk = false;
+        warnings.push(`getLogs decode fail: ${errText(e)}`);
+      }
     }
   }
 
